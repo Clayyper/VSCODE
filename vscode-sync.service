@@ -1,0 +1,12 @@
+[Unit]
+Description=Atualiza o repositório VSCODE a partir do GitHub ao iniciar a sessão
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Troque pelo caminho real do repositório no seu computador
+ExecStart=/CAMINHO/PARA/VSCODE/sync_repo.sh
+
+[Install]
+WantedBy=default.target

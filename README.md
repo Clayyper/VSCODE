@@ -74,3 +74,21 @@ Pastas copiadas (edite `BACKUP_DIRS` em `backup_s22.py`):
 ```bash
 python3 -m unittest -v test_backup_s22
 ```
+
+## Sincronização automática ao ligar/entrar na sessão
+
+`sync_repo.sh` gera um backup, busca o GitHub e atualiza o branch atual **só com fast-forward**.
+Não atualiza se houver alterações não commitadas (imprime o motivo e sai sem mexer em nada).
+Logs em `~/.local/state/vscode-sync/`.
+
+Para rodar ao entrar na sessão do Ubuntu:
+
+```bash
+# 1. Ajuste o caminho no arquivo vscode-sync.service (linha ExecStart)
+mkdir -p ~/.config/systemd/user
+cp vscode-sync.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable vscode-sync.service
+```
+
+Teste manual: `./sync_repo.sh`.
