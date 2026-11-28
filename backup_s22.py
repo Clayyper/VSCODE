@@ -187,7 +187,15 @@ def adb_pull(serial: str, remote: str, local: Path) -> bool:
 # ---------------------------------------------------------------------------
 # Orquestração
 # ---------------------------------------------------------------------------
-def run_backup(destino: Path, log: Callable[[str], None]) -> Result:
+def list_ready_devices() -> list[tuple[str, str]]:
+    """Todos os dispositivos ADB visíveis como (serial, estado), sem lançar erro."""
+    try:
+        return parse_devices(run_adb(["devices"], timeout=30).stdout)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return []
+
+
+def run_backup(destino: Path, log: Callable[[str], None], serial: Optional[str] = None) -> Result:
     destino = Path(destino)
     if not destino.is_dir():
         raise BackupError(f"Destino não existe: {destino}. O HD externo está conectado e montado?")
@@ -205,7 +213,7 @@ def run_backup(destino: Path, log: Callable[[str], None]) -> Result:
         with log_file.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
 
-    serial = find_phone()
+    serial = serial or find_phone()
     logger(f"Celular: {serial}")
     logger("Listando arquivos no celular...")
     remote = list_remote_files(serial, logger)
@@ -256,7 +264,7 @@ def run_backup(destino: Path, log: Callable[[str], None]) -> Result:
 # ---------------------------------------------------------------------------
 # Interfaces
 # ---------------------------------------------------------------------------
-def run_cli(destino: Optional[Path]) -> int:
+def run_cli(destino: Optional[Path], serial: Optional[str] = None) -> int:
     if destino is None:
         mounts = candidate_mounts()
         if len(mounts) != 1:
@@ -266,7 +274,7 @@ def run_cli(destino: Optional[Path]) -> int:
             return 2
         destino = mounts[0]
     try:
-        res = run_backup(destino, log=print)
+        res = run_backup(destino, log=print, serial=serial)
     except BackupError as e:
         print(f"ERRO: {e}", file=sys.stderr)
         return 1
@@ -304,6 +312,26 @@ def run_gui(initial_dest: Optional[Path]) -> int:
 
     ttk.Button(top, text="Procurar...", command=choose).grid(row=0, column=2)
 
+    ttk.Label(top, text="Dispositivo:").grid(row=1, column=0, sticky="w", pady=(6, 0))
+    device_var = tk.StringVar()
+    device_combo = ttk.Combobox(top, textvariable=device_var, state="readonly", width=55)
+    device_combo.grid(row=1, column=1, sticky="ew", padx=6, pady=(6, 0))
+    device_map: dict[str, str] = {}  # texto exibido -> serial
+
+    def refresh_devices() -> None:
+        devices = list_ready_devices()
+        device_map.clear()
+        labels = []
+        for serial, st in devices:
+            label = f"{serial} ({st})"
+            device_map[label] = serial
+            labels.append(label)
+        device_combo["values"] = labels
+        ready = [l for l in labels if l.endswith("(device)")]
+        device_var.set(ready[0] if ready else (labels[0] if labels else "Nenhum dispositivo encontrado"))
+
+    ttk.Button(top, text="Atualizar", command=refresh_devices).grid(row=1, column=2, pady=(6, 0))
+
     check_btn = ttk.Button(root, text="Verificar celular", command=lambda: check_phone())
     check_btn.pack(pady=(4, 2))
     start_btn = tk.Button(
@@ -321,12 +349,19 @@ def run_gui(initial_dest: Optional[Path]) -> int:
         log_box.see("end")
         log_box.configure(state="disabled")
 
+    def selected_serial() -> Optional[str]:
+        return device_map.get(device_var.get())
+
     def check_phone() -> None:
-        try:
-            serial = find_phone()
+        serial = selected_serial()
+        if serial is None:
+            messagebox.showerror("Celular", "Nenhum dispositivo selecionado. Clique em Atualizar.")
+            return
+        ready = [s for s, st in list_ready_devices() if st == "device"]
+        if serial in ready:
             messagebox.showinfo("Celular", f"Celular pronto: {serial}")
-        except BackupError as e:
-            messagebox.showerror("Celular", str(e))
+        else:
+            messagebox.showerror("Celular", f"{serial} não está pronto. Confira a autorização USB no celular.")
 
     def set_busy(busy: bool) -> None:
         state["running"] = busy
@@ -339,13 +374,17 @@ def run_gui(initial_dest: Optional[Path]) -> int:
         if not dest:
             messagebox.showwarning("Backup", "Escolha a pasta de destino no HD externo.")
             return
+        serial = selected_serial()
+        if serial is None:
+            messagebox.showwarning("Backup", "Selecione o dispositivo. Clique em Atualizar se ele não aparecer.")
+            return
         set_busy(True)
-        append(f"=== Iniciando backup para {dest} ===")
-        threading.Thread(target=worker, args=(Path(dest),), daemon=True).start()
+        append(f"=== Iniciando backup de {serial} para {dest} ===")
+        threading.Thread(target=worker, args=(Path(dest), serial), daemon=True).start()
 
-    def worker(dest: Path) -> None:
+    def worker(dest: Path, serial: str) -> None:
         try:
-            res = run_backup(dest, log=q.put)
+            res = run_backup(dest, log=q.put, serial=serial)
             q.put(("done", res))
         except BackupError as e:
             q.put(("error", str(e)))
@@ -382,6 +421,7 @@ def run_gui(initial_dest: Optional[Path]) -> int:
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", on_close)
+    refresh_devices()
     root.after(150, drain)
     root.mainloop()
     return 0
@@ -399,11 +439,12 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     p = argparse.ArgumentParser(description="Backup do Galaxy S22 para HD externo.")
     p.add_argument("--cli", action="store_true", help="roda no terminal, sem janela")
     p.add_argument("--destino", type=Path, help="pasta do HD externo")
+    p.add_argument("--serial", help="serial do celular (use 'adb devices' para ver)")
     args = p.parse_args(list(argv) if argv is not None else None)
     if args.cli or not gui_available():
         if not args.cli:
             print("Tkinter não instalado; rodando no terminal. (Para a janela: sudo apt install python3-tk)")
-        return run_cli(args.destino)
+        return run_cli(args.destino, args.serial)
     return run_gui(args.destino)
 
 
