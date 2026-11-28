@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Backup Galaxy S22
+Comment=Copia fotos, vídeos e arquivos do S22 para o HD externo
+# Troque o caminho abaixo pelo caminho real do backup_s22.py no seu computador
+Exec=python3 /CAMINHO/PARA/backup_s22.py
+Terminal=false
+Categories=Utility;
